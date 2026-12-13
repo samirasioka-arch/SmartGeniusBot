@@ -1,5 +1,6 @@
 
 import os
+import re
 import telebot
 from telebot import types
 
@@ -9,42 +10,34 @@ if not TOKEN:
     raise ValueError("BOT_TOKEN is missing")
 
 bot = telebot.TeleBot(TOKEN)
-
 user_states = {}
 
 
-# القائمة الرئيسية
 def main_menu():
     markup = types.ReplyKeyboardMarkup(
         resize_keyboard=True,
         row_width=2
     )
-
     markup.add(
         types.KeyboardButton("📊 تحليل السوق"),
         types.KeyboardButton("📈 المؤشرات الفنية"),
         types.KeyboardButton("📷 إرسال صورة الرسم البياني"),
         types.KeyboardButton("ℹ️ حول Smart Genius")
     )
-
     return markup
 
 
-# حساب المتوسط المتحرك البسيط SMA
 def calculate_sma(prices, period):
     if len(prices) < period:
         return None
-
     return sum(prices[-period:]) / period
 
 
-# حساب سلسلة المتوسط الأسي EMA
 def ema_values(values, period):
     if len(values) < period:
         return []
 
     multiplier = 2 / (period + 1)
-
     current_ema = sum(values[:period]) / period
     result = [current_ema]
 
@@ -58,7 +51,6 @@ def ema_values(values, period):
     return result
 
 
-# حساب RSI بطريقة Wilder
 def calculate_rsi(prices, period=14):
     if len(prices) < period + 1:
         return None
@@ -68,7 +60,6 @@ def calculate_rsi(prices, period=14):
 
     for i in range(1, len(prices)):
         change = prices[i] - prices[i - 1]
-
         gains.append(max(change, 0))
         losses.append(max(-change, 0))
 
@@ -77,24 +68,20 @@ def calculate_rsi(prices, period=14):
 
     for i in range(period, len(gains)):
         avg_gain = (
-            (avg_gain * (period - 1)) + gains[i]
+            avg_gain * (period - 1) + gains[i]
         ) / period
 
         avg_loss = (
-            (avg_loss * (period - 1)) + losses[i]
+            avg_loss * (period - 1) + losses[i]
         ) / period
 
     if avg_loss == 0:
-        if avg_gain == 0:
-            return 50
-        return 100
+        return 50 if avg_gain == 0 else 100
 
     rs = avg_gain / avg_loss
-
     return 100 - (100 / (1 + rs))
 
 
-# حساب MACD وخط الإشارة والهيستوغرام
 def calculate_macd(prices):
     ema12 = ema_values(prices, 12)
     ema26 = ema_values(prices, 26)
@@ -102,15 +89,13 @@ def calculate_macd(prices):
     if not ema12 or not ema26:
         return None
 
-    # محاذاة EMA12 وEMA26 عند نفس الفترات
     macd_values = []
 
     for i in range(len(ema26)):
         macd_values.append(
-            ema12[i + (26 - 12)] - ema26[i]
+            ema12[i + 14] - ema26[i]
         )
 
-    # خط الإشارة: EMA 9 لمؤشر MACD
     signal_values = ema_values(macd_values, 9)
 
     if not signal_values:
@@ -135,16 +120,66 @@ def calculate_macd(prices):
     }
 
 
-# تحليل الأسعار
-def analyze_prices(prices):
-    if len(prices) < 35:
+# تحليل الشموع وتقدير الدعم والمقاومة
+def calculate_support_resistance(candles):
+    recent = candles[-50:]
+
+    lows = [c["low"] for c in recent]
+    highs = [c["high"] for c in recent]
+
+    last_close = recent[-1]["close"]
+
+    support_levels = []
+    resistance_levels = []
+
+    # البحث عن قيعان وقمم محلية
+    for i in range(2, len(recent) - 2):
+        is_pivot_low = (
+            lows[i] <= lows[i - 1]
+            and lows[i] <= lows[i - 2]
+            and lows[i] < lows[i + 1]
+            and lows[i] < lows[i + 2]
+        )
+
+        is_pivot_high = (
+            highs[i] >= highs[i - 1]
+            and highs[i] >= highs[i - 2]
+            and highs[i] > highs[i + 1]
+            and highs[i] > highs[i + 2]
+        )
+
+        if is_pivot_low and lows[i] < last_close:
+            support_levels.append(lows[i])
+
+        if is_pivot_high and highs[i] > last_close:
+            resistance_levels.append(highs[i])
+
+    support = (
+        max(support_levels)
+        if support_levels else None
+    )
+
+    resistance = (
+        min(resistance_levels)
+        if resistance_levels else None
+    )
+
+    return {
+        "support": support,
+        "resistance": resistance
+    }
+
+
+def analyze_candles(candles):
+    if len(candles) < 35:
         return None
 
-    last_price = prices[-1]
+    closes = [c["close"] for c in candles]
 
-    sma20 = calculate_sma(prices, 20)
-    rsi = calculate_rsi(prices, 14)
-    macd = calculate_macd(prices)
+    sma20 = calculate_sma(closes, 20)
+    rsi = calculate_rsi(closes, 14)
+    macd = calculate_macd(closes)
+    levels = calculate_support_resistance(candles)
 
     if sma20 is None or rsi is None or macd is None:
         return None
@@ -163,33 +198,23 @@ def analyze_prices(prices):
     else:
         macd_status = "الزخم محايد"
 
-    if (
-        last_price > sma20
-        and macd["histogram"] > 0
-    ):
+    last_price = closes[-1]
+
+    if last_price > sma20 and macd["histogram"] > 0:
         trend = "صاعد مبدئياً"
-
-    elif (
-        last_price < sma20
-        and macd["histogram"] < 0
-    ):
+    elif last_price < sma20 and macd["histogram"] < 0:
         trend = "هابط مبدئياً"
-
     else:
         trend = "متذبذب أو غير مؤكد"
 
     if macd["previous_histogram"] is None:
-        momentum_change = "بيانات غير كافية"
-    elif (
-        macd["histogram"] > macd["previous_histogram"]
-    ):
-        momentum_change = "الزخم يتحسن"
-    elif (
-        macd["histogram"] < macd["previous_histogram"]
-    ):
-        momentum_change = "الزخم يتراجع"
+        momentum = "بيانات غير كافية"
+    elif macd["histogram"] > macd["previous_histogram"]:
+        momentum = "الزخم يتحسن"
+    elif macd["histogram"] < macd["previous_histogram"]:
+        momentum = "الزخم يتراجع"
     else:
-        momentum_change = "الزخم مستقر"
+        momentum = "الزخم مستقر"
 
     return {
         "price": last_price,
@@ -200,12 +225,60 @@ def analyze_prices(prices):
         "signal": macd["signal"],
         "histogram": macd["histogram"],
         "macd_status": macd_status,
-        "momentum_change": momentum_change,
-        "trend": trend
+        "momentum": momentum,
+        "trend": trend,
+        "support": levels["support"],
+        "resistance": levels["resistance"]
     }
 
 
-# رسالة بدء التشغيل
+# قراءة بيانات الشموع
+def parse_candles(text):
+    cleaned = text.replace("،", ",").replace("؛", ";")
+
+    rows = [
+        row.strip()
+        for row in re.split(r"[;\n]+", cleaned)
+        if row.strip()
+    ]
+
+    candles = []
+
+    for row in rows:
+        values = [
+            value.strip()
+            for value in row.split(",")
+        ]
+
+        if len(values) != 4:
+            raise ValueError(
+                "كل شمعة يجب أن تحتوي على أربعة أرقام."
+            )
+
+        try:
+            open_price, high, low, close = map(float, values)
+        except ValueError:
+            raise ValueError("توجد قيمة غير رقمية.")
+
+        if min(open_price, high, low, close) <= 0:
+            raise ValueError("الأسعار يجب أن تكون موجبة.")
+
+        if high < max(open_price, close, low):
+            raise ValueError("أعلى سعر غير صحيح.")
+
+        if low > min(open_price, close, high):
+            raise ValueError("أدنى سعر غير صحيح.")
+
+        candles.append({
+            "open": open_price,
+            "high": high,
+            "low": low,
+            "close": close
+        })
+
+    return candles
+
+
 @bot.message_handler(commands=["start"])
 def start(message):
     user_states.pop(message.chat.id, None)
@@ -219,63 +292,64 @@ def start(message):
     )
 
 
-# طلب تحليل السوق
 @bot.message_handler(commands=["analysis"])
 def analysis(message):
-    user_states[message.chat.id] = "prices"
+    user_states[message.chat.id] = "candles"
 
     bot.send_message(
         message.chat.id,
-        "📊 أرسل أسعار الإغلاق بالترتيب من الأقدم إلى الأحدث.\n\n"
-        "أرسل 35 سعراً على الأقل، وافصل بينها بفاصلة.\n\n"
-        "مثال:\n"
-        "1.0820, 1.0822, 1.0821 ...",
+        "📊 أرسل بيانات الشموع بالترتيب من الأقدم إلى الأحدث.\n\n"
+        "كل شمعة يجب أن تحتوي على:\n"
+        "Open, High, Low, Close\n\n"
+        "أرسل 35 شمعة على الأقل.\n"
+        "ضع كل شمعة في سطر مستقل.\n\n"
+        "مثال لشمعة واحدة:\n"
+        "1.0820,1.0830,1.0815,1.0825\n\n"
+        "يمكنك إرسال عدة أسطر في رسالة واحدة.",
         reply_markup=types.ReplyKeyboardRemove()
     )
 
 
-# معلومات عن البوت
 @bot.message_handler(commands=["about"])
 def about(message):
     bot.send_message(
         message.chat.id,
         "🤖 Smart Genius\n\n"
-        "مساعد تجريبي للتحليل الفني للأسواق.\n"
-        "يستخدم مؤشرات مثل SMA وRSI وMACD.\n\n"
+        "مساعد تجريبي للتحليل الفني.\n"
+        "يستخدم SMA وRSI وMACD "
+        "ويقدّر مستويات الدعم والمقاومة.\n\n"
         "لا ينفذ الصفقات ولا يضمن الأرباح."
     )
 
 
-# المساعدة
 @bot.message_handler(commands=["help"])
 def help_command(message):
     bot.send_message(
         message.chat.id,
         "للبدء:\n"
-        "1- اضغط تحليل السوق.\n"
-        "2- أرسل 35 سعراً أو أكثر.\n"
-        "3- انتظر تقرير المؤشرات الفنية."
+        "1- اختر تحليل السوق.\n"
+        "2- أرسل 35 شمعة على الأقل.\n"
+        "3- استخدم ترتيب Open, High, Low, Close.\n"
+        "4- انتظر تقرير التحليل."
     )
 
 
-# استقبال الصور
 @bot.message_handler(content_types=["photo"])
 def receive_photo(message):
     bot.reply_to(
         message,
         "📷 تم استلام الصورة.\n"
-        "لكن تحليل الصور والرسوم البيانية "
+        "لكن التحليل البصري للرسم البياني "
         "لم يتم تفعيله بعد."
     )
 
 
-# استقبال الرسائل والأزرار
 @bot.message_handler(content_types=["text"])
 def handle_text(message):
     chat_id = message.chat.id
     text = message.text.strip()
 
-    if text == "📊 تحليل السوق" or text == "📈 المؤشرات الفنية":
+    if text in ("📊 تحليل السوق", "📈 المؤشرات الفنية"):
         analysis(message)
         return
 
@@ -283,7 +357,7 @@ def handle_text(message):
         bot.send_message(
             chat_id,
             "📷 أرسل صورة الرسم البياني.\n"
-            "ملاحظة: التحليل البصري لم يتم تفعيله بعد."
+            "التحليل البصري لم يتم تفعيله بعد."
         )
         return
 
@@ -291,39 +365,29 @@ def handle_text(message):
         about(message)
         return
 
-    if user_states.get(chat_id) == "prices":
+    if user_states.get(chat_id) == "candles":
         try:
-            cleaned_text = text.replace("،", ",")
-            cleaned_text = cleaned_text.replace(";", ",")
+            candles = parse_candles(text)
 
-            parts = [
-                item.strip()
-                for item in cleaned_text.split(",")
-                if item.strip()
-            ]
-
-            prices = [float(item) for item in parts]
-
-            if any(price <= 0 for price in prices):
-                raise ValueError
-
-        except ValueError:
+        except ValueError as error:
             bot.reply_to(
                 message,
-                "⚠️ لم أتمكن من قراءة الأسعار.\n"
-                "أرسل أرقاماً صحيحة وافصل بينها بفواصل."
+                "⚠️ لم أتمكن من قراءة البيانات.\n"
+                f"السبب: {error}\n\n"
+                "أرسل كل شمعة بهذا الترتيب:\n"
+                "Open,High,Low,Close"
             )
             return
 
-        if len(prices) < 35:
+        if len(candles) < 35:
             bot.reply_to(
                 message,
-                f"⚠️ أرسلت {len(prices)} سعراً فقط.\n"
-                "أحتاج إلى 35 سعراً على الأقل."
+                f"أرسلت {len(candles)} شمعة فقط.\n"
+                "نحتاج إلى 35 شمعة على الأقل."
             )
             return
 
-        result = analyze_prices(prices)
+        result = analyze_candles(candles)
 
         if result is None:
             bot.reply_to(
@@ -333,6 +397,18 @@ def handle_text(message):
             return
 
         user_states.pop(chat_id, None)
+
+        support_text = (
+            f"{result['support']:.6f}"
+            if result["support"] is not None
+            else "غير محدد بوضوح"
+        )
+
+        resistance_text = (
+            f"{result['resistance']:.6f}"
+            if result["resistance"] is not None
+            else "غير محدد بوضوح"
+        )
 
         report = (
             "📊 تقرير Smart Genius\n\n"
@@ -344,12 +420,14 @@ def handle_text(message):
             f"Signal: {result['signal']:.6f}\n"
             f"Histogram: {result['histogram']:.6f}\n"
             f"حالة MACD: {result['macd_status']}\n"
-            f"تغير الزخم: {result['momentum_change']}\n\n"
+            f"تغير الزخم: {result['momentum']}\n\n"
+            "📍 مستويات السعر التقريبية\n"
+            f"الدعم: {support_text}\n"
+            f"المقاومة: {resistance_text}\n\n"
             f"الاتجاه الأولي: {result['trend']}\n\n"
-            "⚠️ هذا تحليل حسابي أولي يعتمد على الأسعار "
-            "التي أرسلتها، وليس إشارة دخول أو ضماناً للربح.\n"
-            "تأكد من أن الأسعار والفترة الزمنية "
-            "تطابق الرسم البياني الذي تريد تحليله."
+            "⚠️ التحليل حسابي أولي يعتمد على الشموع المرسلة، "
+            "ومستويات الدعم والمقاومة تقديرية وليست مضمونة.\n"
+            "لا يمثل التقرير إشارة دخول أو ضماناً للربح."
         )
 
         bot.send_message(
@@ -370,3 +448,4 @@ def handle_text(message):
 if __name__ == "__main__":
     bot.remove_webhook()
     bot.infinity_polling(skip_pending=True)
+
