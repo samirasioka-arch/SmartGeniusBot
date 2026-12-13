@@ -200,13 +200,34 @@ def analyze_candles(candles):
 
     last_price = closes[-1]
 
-    if last_price > sma20 and macd["histogram"] > 0:
-        trend = "صاعد مبدئياً"
-    elif last_price < sma20 and macd["histogram"] < 0:
-        trend = "هابط مبدئياً"
-    else:
-        trend = "متذبذب أو غير مؤكد"
+    histogram = macd["histogram"]
 
+    if last_price > sma20:
+        price_direction = "up"
+    elif last_price < sma20:
+        price_direction = "down"
+    else:
+        price_direction = "sideways"
+
+    if histogram > 0:
+        momentum_direction = "up"
+    elif histogram < 0:
+        momentum_direction = "down"
+    else:
+        momentum_direction = "neutral"
+
+    if price_direction == "up" and momentum_direction == "up":
+        trend = "صاعد"
+    elif price_direction == "down" and momentum_direction == "down":
+        trend = "هابط"
+    elif price_direction == "up" and momentum_direction == "down":
+        trend = "صاعد مع ضعف الزخم"
+    elif price_direction == "down" and momentum_direction == "up":
+        trend = "هابط مع ضعف الزخم"
+    else:
+        trend = "عرضي أو غير مؤكد"
+
+    
     if macd["previous_histogram"] is None:
         momentum = "بيانات غير كافية"
     elif macd["histogram"] > macd["previous_histogram"]:
